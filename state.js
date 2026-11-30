@@ -48,6 +48,7 @@ export function getChatGMData() {
         context.chatMetadata.genius_memory = {
             room_enabled: extension_settings[extensionName]?.enabled ?? true,
             macro_tiers: { 1: [], 2: [], 3: [] },
+            last_detected_turn: -1,
             state: "",
             open: "",
             items: "",
@@ -95,6 +96,9 @@ export function getChatGMData() {
     gm.dividers = gm.dividers || [];
     gm.ongoing_events = gm.ongoing_events || [];
     gm.micro_events = gm.micro_events || [];
+    if (typeof gm.last_detected_turn !== "number") {
+        gm.last_detected_turn = -1;
+    }
     return gm;
 }
 

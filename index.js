@@ -522,6 +522,7 @@ jQuery(async () => {
         eventSource.on(event_types.USER_MESSAGE_RENDERED, async () => {
             injectSceneButtons();
             await autoSaveIfDirty(false);
+            await detectEventsOnTurn(true); // 🌟 유저 답장 시 직전 AI 응답을 확정 턴으로 사건 감지!
             const gmData = getChatGMData();
             if (gmData) await updatePromptInjection(gmData);
         });
@@ -529,7 +530,6 @@ jQuery(async () => {
         const handleAfterCharacterTurn = () => {
             setTimeout(async () => {
                 injectSceneButtons();
-                await detectEventsOnTurn();
                 await runBatchOrAutoSummary(false);
             }, 600);
         };

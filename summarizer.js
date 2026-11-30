@@ -271,7 +271,7 @@ function findMatchingOngoingIndex(ongoingList, rawEndedText) {
     return -1;
 }
 
-export async function detectEventsOnTurn() {
+export async function detectEventsOnTurn(excludeLatestUserTurn = false) {
     const s = extension_settings[extensionName];
     if (!isRoomEnabled() || !s.auto_detect_events || runtime.isDetectingEvent) return;
 
@@ -280,15 +280,28 @@ export async function detectEventsOnTurn() {
     const gmData = getChatGMData();
     if (!chat || !gmData || chat.length < 2) return;
 
-    const currentLastIdx = chat.length - 1;
-    if (runtime.lastDetectedTurn === currentLastIdx) return;
+    // 방식 A: 유저가 새 답장을 보냈을 때, 직전 AI 턴(chat.length - 2)을 확정 시점으로 감지
+    let targetMaxIdx = chat.length - 1;
+    if (excludeLatestUserTurn) {
+        if (!chat[chat.length - 1]?.is_user) return; // 최신 메시지가 유저 입력이 아니면 패스
+        targetMaxIdx = chat.length - 2;
+    }
+    if (targetMaxIdx < 1) return;
+
+    // 대화를 삭제해서 이전 턴으로 되감았을 경우 감지 기록 자동 보정
+    if (gmData.last_detected_turn > targetMaxIdx) {
+        gmData.last_detected_turn = targetMaxIdx - 1;
+    }
+
+    // 이미 확정 감지가 끝난 턴이면 스킵 (새로고침/리롤/메시지 수정 중복 완벽 차단)
+    if (gmData.last_detected_turn === targetMaxIdx) return;
 
     runtime.isDetectingEvent = true;
-    runtime.lastDetectedTurn = currentLastIdx;
 
     try {
+        // 확정된 턴(targetMaxIdx)부터 거꾸로 최근 6개 유효 턴 수집
         const recentEntries = [];
-        for (let i = chat.length - 1; i >= 0 && recentEntries.length < 6; i--) {
+        for (let i = targetMaxIdx; i >= 0 && recentEntries.length < 6; i--) {
             if (!chat[i] || chat[i].extra?.isSmallSys) continue;
             const cleaned = cleanMessageText(chat[i].mes);
             if (cleaned) {
@@ -326,6 +339,9 @@ export async function detectEventsOnTurn() {
         const detectorInput = `[Already Completed Events (DO NOT restart these)]\n${recentCompletedStr}\n\n[Currently Ongoing Events]\n${ongoingListStr}\n\n[Recent Dialogue (Turns ${firstVisibleTurn} to ${lastTurnIdx} — Current Latest Turn: ${lastTurnIdx})]\n${recentLines.join("\n\n")}`;
         const result = await callSubAPI(EVENT_DETECTOR_PROMPT, detectorInput);
         console.debug("[Genius Memory] 사건 감지 AI 응답:\n", result);
+
+        // API 호출 성공 시점에 이 턴을 영구 잠금
+        gmData.last_detected_turn = targetMaxIdx;
 
         let changed = false;
         const lines = result.split(/\r?\n/);
@@ -404,8 +420,8 @@ export async function detectEventsOnTurn() {
             toastr.info(`⏳ 새 사건 감지됨: [${newTitle}] (${startTurnNum}턴~ 기록 중)`, "🧠 Genius Memory", { timeOut: 2500 });
         }
 
+        await saveChatConditional();
         if (changed) {
-            await saveChatConditional();
             renderLorebookList(gmData);
         }
     } catch (err) {

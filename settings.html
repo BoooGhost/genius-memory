@@ -23,14 +23,14 @@
                 <input type="text" id="gm_model" class="text_pole" placeholder="예: gemini-1.5-flash 또는 moonshot-v1-8k" />
                 
                 <hr>
-                <h4>⚙️ 요약 및 버퍼 설정</h4>
+                <h4>⚙️ 요약 및 티어 승급 설정</h4>
                 <label for="gm_chunk_size">최소 요약 단위 (턴 수)</label>
                 <input type="number" id="gm_chunk_size" class="text_pole" min="2" max="50" value="10" />
                 
                 <label for="gm_buffer_size">최근 대화 보호 버퍼 (요약 제외할 최신 턴 수)</label>
                 <input type="number" id="gm_buffer_size" class="text_pole" min="0" max="20" value="2" />
 
-                <label for="gm_consolidate_count">전체 요약 압축 기준 (N개 쌓이면 하나로 통합)</label>
+                <label for="gm_consolidate_count">티어 승급 기준 (N개 모이면 다음 티어로 압축, 최대 Tier 3)</label>
                 <input type="number" id="gm_consolidate_count" class="text_pole" min="2" max="15" value="5" />
 
                 <hr>
@@ -70,14 +70,13 @@
         </div>
     </div>
 
-    <!-- 🌟 상단 탭 스위치 + 책갈피 팝업 레이어 래퍼 -->
+    <!-- 상단 탭 스위치 + 책갈피 팝업 레이어 래퍼 -->
     <div class="gm-nav-wrapper">
         <div class="gm-tabs">
             <div class="gm-tab-btn active" data-tab="gm-tab-main">📊 메인 상태창</div>
             <div class="gm-tab-btn" data-tab="gm-tab-lore">📚 사건 로어북 <span id="gm-lore-count">(0)</span></div>
         </div>
 
-        <!-- 🌟 탭 바 밑에 찰싹 붙는 별도 레이어 (팝업 컨트롤 박스 + 책갈피 손잡이) -->
         <div id="gm-drawer-layer" class="gm-drawer-layer">
             <div class="gm-control-box">
                 <div class="gm-range-row">
@@ -97,7 +96,6 @@
                 </div>
             </div>
 
-            <!-- 중앙에 책갈피처럼 튀어나와 있는 토글 버튼 -->
             <div id="gm-bookmark-btn" title="요약 도구 메뉴 열기/접기">
                 <span id="gm-bookmark-text">🎬 요약 메뉴</span>
                 <i class="fa-solid fa-chevron-down gm-bookmark-arrow"></i>
@@ -105,26 +103,35 @@
         </div>
     </div>
 
-    <!-- [탭 1] 메인 상태창 (이제 위쪽 공간이 확 넓어집니다!) -->
+    <!-- [탭 1] 메인 상태창 -->
     <div id="gm-tab-main" class="gm-tab-pane active">
-
-        <!-- 🌟 메인 상태창 스크롤 영역 (토글 박스들) -->
         <div class="gm-scroll-area">
-            <!-- 1. 전체 스토리 요약 (마스터 요약 + 조각 1~5 슬롯) -->
+            <!-- 1. 전체 스토리 요약 (3-Tier 계층 구조) -->
             <div class="gm-fold-box">
                 <div class="gm-fold-header">
-                    <span>📜 전체 스토리 요약 <small id="gm-chunk-counter" style="color:#93c5fd;">(조각: 0/5)</small></span>
+                    <span>📜 전체 스토리 요약 <small id="gm-chunk-counter" style="color:#93c5fd;">(T3:0 · T2:0/5 · T1:0/5)</small></span>
                     <i class="fa-solid fa-chevron-down gm-fold-icon"></i>
                 </div>
                 <div class="gm-fold-body">
-                    <div style="font-size:0.76em; color:#fcd34d; font-weight:bold;">🏛️ 통합 전체 요약 (누적 압축본)</div>
-                    <textarea id="gm-macro-summary" class="gm-textarea" style="min-height:150px;" placeholder="조각이 5개 쌓이면 이곳으로 통합 압축됩니다."></textarea>
-                    
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
-                        <span style="font-size:0.76em; color:#93c5fd; font-weight:bold;">🧩 최근 요약 조각 (1~5단계)</span>
-                        <button id="gm-manual-merge-btn" class="menu_button" style="width:auto; padding:1px 6px; margin:0; font-size:0.72em;" title="현재 쌓인 조각들을 즉시 통합 요약으로 합칩니다.">⚡ 지금 통합</button>
+                    <!-- Tier 3: 최종 아크 연대기 -->
+                    <div class="gm-tier-section-header" style="color:#fcd34d;">
+                        <span>👑 Tier 3 · 아크 연대기 <small id="gm-t3-count">(0개 누적)</small></span>
                     </div>
-                    <div id="gm-chunk-slots-container" style="display:flex; flex-direction:column; gap:5px;"></div>
+                    <div id="gm-tier3-container" class="gm-tier-list"></div>
+
+                    <!-- Tier 2: 챕터 요약 -->
+                    <div class="gm-tier-section-header" style="color:#c4b5fd; margin-top:6px;">
+                        <span>📘 Tier 2 · 챕터 요약 <small id="gm-t2-count">(0/5)</small></span>
+                        <button id="gm-merge-t2-btn" class="menu_button gm-tier-merge-btn" title="현재 쌓인 Tier 2 챕터들을 즉시 Tier 3 아크 연대기로 승급합니다.">⚡ T3 승급</button>
+                    </div>
+                    <div id="gm-tier2-container" class="gm-tier-list"></div>
+
+                    <!-- Tier 1: 최근 조각 -->
+                    <div class="gm-tier-section-header" style="color:#93c5fd; margin-top:6px;">
+                        <span>🧩 Tier 1 · 최근 조각 <small id="gm-t1-count">(0/5)</small></span>
+                        <button id="gm-merge-t1-btn" class="menu_button gm-tier-merge-btn" title="현재 쌓인 Tier 1 조각들을 즉시 Tier 2 챕터 요약으로 승급합니다.">⚡ T2 승급</button>
+                    </div>
+                    <div id="gm-tier1-container" class="gm-tier-list"></div>
                 </div>
             </div>
 
@@ -169,17 +176,15 @@
         </div>
     </div>
 
-    <!-- [탭 2] 개별 사건 로어북 ([기록 중] / [완료] 분리) -->
+    <!-- [탭 2] 개별 사건 로어북 -->
     <div id="gm-tab-lore" class="gm-tab-pane">
         <div class="gm-scroll-area">
-            <!-- 1. 기록 중 (진행 중인 사건) -->
             <div class="gm-sub-title">
                 <span>⏳ 기록 중 (진행 중인 사건)</span>
                 <span id="gm-add-ongoing-btn" class="gm-pill-btn" style="padding:1px 7px; font-size:0.85em;" title="현재 진행 중인 사건을 수동으로 걸어둡니다.">➕ 사건 시작 걸기</span>
             </div>
             <div id="gm-ongoing-list"></div>
 
-            <!-- 2. 완료된 사건 (로어북 & 벡터 작동 중) -->
             <div class="gm-sub-title" style="color:#6ee7b7; border-top:1px solid #444; padding-top:8px;">
                 <span>✅ 완료된 사건 (로어북 & 벡터 활성화)</span>
             </div>

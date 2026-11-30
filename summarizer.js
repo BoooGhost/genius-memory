@@ -1,18 +1,19 @@
-// summarizer.js - 구간 요약, 일괄/자동 요약, 조각 통합 및 사건 로어북 감지 엔진
+// summarizer.js - 구간 요약, 일괄/자동 요약, 3-Tier 연쇄 승급 및 사건 로어북 감지 엔진
 import { extension_settings, getContext } from "../../../extensions.js";
 import { saveChatConditional } from "../../../../script.js";
 import {
     extensionName,
+    MAX_TIER,
     runtime,
     getChatGMData,
     isRoomEnabled,
     cleanMessageText,
     setMessagesHidden,
-    sortMicroEvents // 👈 추가!
+    sortMicroEvents
 } from "./state.js";
 import {
     SUMMARY_SYSTEM_PROMPT,
-    CONSOLIDATE_SYSTEM_PROMPT,
+    getConsolidatePrompt,
     EVENT_DETECTOR_PROMPT,
     LORE_EVENT_SYSTEM_PROMPT,
     BATCH_EVENT_SCANNER_PROMPT,
@@ -21,27 +22,81 @@ import {
 import { callSubAPI, computeVector } from "./api.js";
 import { refreshUIAndPrompt, renderLorebookList, clearRangeSelection } from "./ui.js";
 
-export async function consolidateChunksToMaster(gmData) {
-    if (!gmData.macro_chunks || gmData.macro_chunks.length === 0) return;
-    toastr.info(`요약 조각 ${gmData.macro_chunks.length}개를 [통합 전체 요약]으로 합치는 중...`, "🧠 Genius Memory");
+// 여러 조각의 턴 범위("0~9턴", "10~19턴"...)를 하나의 통합 범위("0~49턴")로 병합
+function mergeRangeLabel(chunks) {
+    let minTurn = Infinity;
+    let maxTurn = -Infinity;
 
-    const combinedInput = [
-        gmData.macro_summary ? `[Prior Master Summary]\n${gmData.macro_summary}` : "",
-        ...gmData.macro_chunks.map((c, i) => `[Chunk #${i + 1} (${c.range})]\n${c.content}`)
-    ].filter(Boolean).join("\n\n");
-
-    const consolidated = await callSubAPI(CONSOLIDATE_SYSTEM_PROMPT, combinedInput);
-    if (consolidated.trim()) {
-        gmData.macro_summary = consolidated.trim();
-        gmData.macro_chunks = [];
+    for (const c of chunks) {
+        const nums = String(c?.range || "").match(/\d+/g);
+        if (nums) {
+            for (const n of nums) {
+                const v = Number(n);
+                if (!Number.isNaN(v)) {
+                    if (v < minTurn) minTurn = v;
+                    if (v > maxTurn) maxTurn = v;
+                }
+            }
+        }
     }
+
+    if (minTurn !== Infinity && maxTurn !== -Infinity) {
+        return `${minTurn}~${maxTurn}턴`;
+    }
+    const labels = chunks.map(c => c?.range).filter(Boolean);
+    return labels.length > 0 ? `${labels[0]} ~ ${labels[labels.length - 1]}` : "통합 구간";
+}
+
+// 특정 티어(1 또는 2)의 조각들을 다음 티어(2 또는 3)로 승급 압축
+export async function consolidateTier(gmData, sourceTier) {
+    if (sourceTier < 1 || sourceTier >= MAX_TIER) return false;
+    const targetTier = sourceTier + 1;
+    const sourceList = gmData?.macro_tiers?.[sourceTier] || [];
+    if (sourceList.length === 0) return false;
+
+    const tierLabel = targetTier === 2 ? "Tier 2 (챕터 요약)" : "Tier 3 (아크 연대기)";
+    toastr.info(
+        `Tier ${sourceTier} 조각 ${sourceList.length}개를 [${tierLabel}]으로 승급 압축하는 중...`,
+        "🧠 Genius Memory"
+    );
+
+    const combinedInput = sourceList
+        .map((c, i) => `[Tier ${sourceTier} #${i + 1} (${c.range || "구간 미상"})]\n${c.content}`)
+        .join("\n\n");
+
+    const systemPrompt = getConsolidatePrompt(targetTier);
+    const consolidated = await callSubAPI(systemPrompt, combinedInput);
+
+    if (consolidated && consolidated.trim()) {
+        const mergedRange = mergeRangeLabel(sourceList);
+        gmData.macro_tiers[targetTier].push({
+            range: mergedRange,
+            content: consolidated.trim()
+        });
+        gmData.macro_tiers[sourceTier] = [];
+        return true;
+    }
+    return false;
+}
+
+// Tier 1 -> Tier 2 -> Tier 3 자동 연쇄 승급 검사
+export async function checkAndCascadePromote(gmData) {
+    const s = extension_settings[extensionName];
+    const limit = Math.max(2, Number(s.consolidate_count) || 5);
+
+    if (gmData.macro_tiers[1].length >= limit) {
+        await consolidateTier(gmData, 1);
+    }
+    if (gmData.macro_tiers[2].length >= limit) {
+        await consolidateTier(gmData, 2);
+    }
+    // Tier 3는 최대 티어(MAX_TIER)이므로 더 이상 재압축하지 않고 누적 보존!
 }
 
 export async function executeSummaryForIndices(indicesToSummarize) {
     const context = getContext();
     const chat = context.chat;
     const gmData = getChatGMData();
-    const s = extension_settings[extensionName];
 
     const startIdx = indicesToSummarize[0];
     const endIdx = indicesToSummarize[indicesToSummarize.length - 1];
@@ -83,7 +138,7 @@ ${dialogueLines}`;
     }
 
     if (parsed.act) {
-        gmData.macro_chunks.push({
+        gmData.macro_tiers[1].push({
             range: rangeStr,
             content: parsed.act
         });
@@ -92,10 +147,8 @@ ${dialogueLines}`;
     if (parsed.open) gmData.open = parsed.open;
     if (parsed.items) gmData.items = parsed.items;
 
-    const consolidateLimit = Math.max(2, Number(s.consolidate_count) || 5);
-    if (gmData.macro_chunks.length >= consolidateLimit) {
-        await consolidateChunksToMaster(gmData);
-    }
+    // 5개(설정값) 모이면 Tier 1 -> Tier 2 -> Tier 3 자동 연쇄 승급
+    await checkAndCascadePromote(gmData);
 
     setMessagesHidden(chat, indicesToSummarize, true);
 
@@ -120,7 +173,6 @@ export async function summarizeLoreEventRange(eventTitle, startTurn, endTurn) {
     const eIdx = Math.min(chat.length - 1, Number(endTurn));
     if (sIdx > eIdx) return;
 
-    // 🛡️ 중복 생성 방지 가드: 이미 완전히 똑같은 턴 구간(sIdx~eIdx)에 생성된 로어북이 있으면 스킵!
     const isDuplicateRange = (gmData.micro_events || []).some(
         ev => Number(ev.startTurn) === sIdx && Number(ev.endTurn) === eIdx
     );
@@ -128,7 +180,6 @@ export async function summarizeLoreEventRange(eventTitle, startTurn, endTurn) {
         console.debug(`[Genius Memory] 이미 ${sIdx}~${eIdx}턴 로어북이 존재하여 중복 생성을 건너뜁니다.`);
         return;
     }
-    // (이하 기존 코드 그대로 유지: toastr.info(...) 부터 끝까지!)
 
     toastr.info(`📚 사건 [${eventTitle || "선택 구간"}] (${sIdx}~${eIdx}턴) 정밀 로어북을 생성합니다...`, "🧠 Genius Memory");
 
@@ -163,14 +214,13 @@ export async function summarizeLoreEventRange(eventTitle, startTurn, endTurn) {
         vector: vec
     });
 
-    sortMicroEvents(gmData); // 👈 이 한 줄이면 과거 턴 재요약 시 알아서 시간순 제자리로 쏙 들어갑니다!
+    sortMicroEvents(gmData);
 
     await saveChatConditional();
     await refreshUIAndPrompt();
     toastr.success(`✅ 사건 [${finalTitle}] (${sIdx}~${eIdx}턴) 로어북 기록 완료!`, "🧠 Genius Memory");
 }
 
-// 헬퍼 함수: AI가 "**START:** [사건 제목] | Turn 12" 처럼 대답해도 깔끔하게 정제
 function cleanTitleText(raw) {
     if (!raw) return "";
     return raw
@@ -185,14 +235,12 @@ function extractTurnNumber(raw, fallbackTurn) {
     const numMatch = String(raw).match(/\d+/);
     if (!numMatch) return fallbackTurn;
     const parsed = parseInt(numMatch[0], 10);
-    return Number.isNaN(parsed) ? fallbackTurn : parsed; // 0이어도 절대 무시되지 않음!
+    return Number.isNaN(parsed) ? fallbackTurn : parsed;
 }
 
-// 제목 유사 매칭 헬퍼 (조사/공백/특수문자가 살짝 달라도 매칭!)
 function findMatchingOngoingIndex(ongoingList, rawEndedText) {
     if (!ongoingList || ongoingList.length === 0 || !rawEndedText) return -1;
 
-    // 1. "#1", "#2" 같은 ID 번호가 포함되어 있으면 즉시 정확히 매칭!
     const idMatch = rawEndedText.match(/#(\d+)/);
     if (idMatch) {
         const idx = Number(idMatch[1]) - 1;
@@ -202,7 +250,6 @@ function findMatchingOngoingIndex(ongoingList, rawEndedText) {
     const cleanedEnd = rawEndedText.replace(/#\d+\s*/, "").trim().toLowerCase();
     if (!cleanedEnd || cleanedEnd === "none") return -1;
 
-    // 2. 포함 관계 매칭 (공백 제거 버전도 함께 검사해서 띄어쓰기/조사 차이 극복)
     const compactEnd = cleanedEnd.replace(/\s+/g, "");
     let foundIdx = ongoingList.findIndex(e => {
         const t = e.title.toLowerCase().trim();
@@ -212,7 +259,6 @@ function findMatchingOngoingIndex(ongoingList, rawEndedText) {
     });
     if (foundIdx !== -1) return foundIdx;
 
-    // 3. 어절(단어) 중 하나라도 핵심 단어가 겹치면 매칭
     const endWords = cleanedEnd.split(/\s+/).filter(w => w.length >= 2);
     foundIdx = ongoingList.findIndex(e => {
         const t = e.title.toLowerCase();
@@ -220,7 +266,6 @@ function findMatchingOngoingIndex(ongoingList, rawEndedText) {
     });
     if (foundIdx !== -1) return foundIdx;
 
-    // 4. 현재 기록 중인 사건이 단 1개뿐인데 AI가 분명히 NONE이 아닌 무언가를 END 시켰다면 그 1개가 확실함!
     if (ongoingList.length === 1) return 0;
 
     return -1;
@@ -242,7 +287,6 @@ export async function detectEventsOnTurn() {
     runtime.lastDetectedTurn = currentLastIdx;
 
     try {
-        // 최근 6개 유효 턴까지 넓혀서 장면 전환 전후 흐름이 한눈에 보이게 함
         const recentEntries = [];
         for (let i = chat.length - 1; i >= 0 && recentEntries.length < 6; i--) {
             if (!chat[i] || chat[i].extra?.isSmallSys) continue;
@@ -270,7 +314,6 @@ export async function detectEventsOnTurn() {
             .map(e => `- "${e.title}" (Turns ${e.startTurn}~${e.endTurn}) [ALREADY ARCHIVED]`)
             .join("\n") || "None";
 
-        // 🌟 핵심: 진행 중인 사건에 #번호표, 경과 턴 수, 시작 당시 첫 상황 요약을 함께 제공하여 AI가 종료 시점을 즉시 알 수 있게 함!
         const ongoingListStr = gmData.ongoing_events.length > 0
             ? gmData.ongoing_events.map((e, idx) => {
                 const duration = Math.max(1, lastTurnIdx - Number(e.startTurn) + 1);
@@ -288,7 +331,6 @@ export async function detectEventsOnTurn() {
         const lines = result.split(/\r?\n/);
         const justStartedTitles = new Set();
 
-        // 1단계: END 먼저 처리
         for (const rawLine of lines) {
             const line = rawLine.replace(/^[\s\-*•\d.)]+/, "").replace(/\*\*/g, "").trim();
             const endMatch = line.match(/^END\s*:\s*([^|]+)(?:\|\s*(.+))?$/i);
@@ -303,7 +345,6 @@ export async function detectEventsOnTurn() {
                 const parsedEnd = extractTurnNumber(endMatch[2], lastTurnIdx);
                 const finalEndTurn = Math.max(targetEvent.startTurn, Math.min(lastTurnIdx, parsedEnd));
 
-                // 1턴짜리 즉사 파편만 방지 (예: 10~10턴 방지, 최소 0~1턴처럼 2개 메시지 이상일 때 완료)
                 if (finalEndTurn - targetEvent.startTurn < 1) {
                     console.debug(`[Genius Memory] [${targetEvent.title}] 사건이 아직 1개 턴뿐이라 종료를 보류합니다.`);
                     continue;
@@ -321,7 +362,6 @@ export async function detectEventsOnTurn() {
             }
         }
 
-        // 2단계: START 처리
         for (const rawLine of lines) {
             const line = rawLine.replace(/^[\s\-*•\d.)]+/, "").replace(/\*\*/g, "").trim();
             const startMatch = line.match(/^START\s*:\s*([^|]+)(?:\|\s*(.+))?$/i);

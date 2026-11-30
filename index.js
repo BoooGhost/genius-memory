@@ -21,7 +21,7 @@ import {
     injectSceneButtons,
     updateRangeHighlight,
     clearRangeSelection,
-    renderMacroChunkSlots,
+    renderMacroTierSlots,
     renderAllDividers,
     renderLorebookList,
     updatePromptInjection,
@@ -29,7 +29,8 @@ import {
     autoSaveIfDirty
 } from "./ui.js";
 import {
-    consolidateChunksToMaster,
+    consolidateTier,
+    checkAndCascadePromote,
     summarizeLoreEventRange,
     detectEventsOnTurn,
     summarizeSelectedRange,
@@ -118,8 +119,7 @@ function setupListeners() {
     });
 
     $(document).on("click", ".gm-fold-header", function (e) {
-        if ($(e.target).closest(".gm-lore-del, .gm-lore-move-up, .gm-lore-move-down, .gm-clear-chunk-btn, button").length > 0) return;
-        // (이하 기존 코드 그대로)
+        if ($(e.target).closest(".gm-lore-del, .gm-lore-move-up, .gm-lore-move-down, .gm-clear-tier-btn, button").length > 0) return;
         const box = $(this).closest(".gm-fold-box");
         box.toggleClass("gm-collapsed");
 
@@ -129,37 +129,82 @@ function setupListeners() {
                 loreTextarea.style.height = "auto";
                 loreTextarea.style.height = Math.min(360, Math.max(220, loreTextarea.scrollHeight + 12)) + "px";
             }
-            const chunkTextarea = box.find(".gm-chunk-input")[0];
-            if (chunkTextarea) {
-                chunkTextarea.style.height = "auto";
-                chunkTextarea.style.height = Math.min(280, Math.max(130, chunkTextarea.scrollHeight + 12)) + "px";
+            const tierTextarea = box.find(".gm-tier-input")[0];
+            if (tierTextarea) {
+                tierTextarea.style.height = "auto";
+                tierTextarea.style.height = Math.min(300, Math.max(130, tierTextarea.scrollHeight + 12)) + "px";
             }
         }
     });
 
-    $(document).on("click", ".gm-clear-chunk-btn", async function (e) {
+    // 티어 조각 삭제/비우기 버튼
+    $(document).on("click", ".gm-clear-tier-btn", async function (e) {
         e.stopPropagation();
+        const tier = Number($(this).attr("data-tier"));
         const idx = Number($(this).attr("data-idx"));
         const gmData = getChatGMData();
-        if (!gmData || !gmData.macro_chunks[idx]) return;
+        if (!gmData || !gmData.macro_tiers?.[tier]?.[idx]) return;
 
-        const targetChunk = gmData.macro_chunks[idx];
-        if (targetChunk.range) {
+        const targetChunk = gmData.macro_tiers[tier][idx];
+
+        // 상위 티어(2, 3)는 실수 삭제 방지 확인
+        if (tier >= 2) {
+            const ok = confirm(`Tier ${tier} #${idx + 1} (${targetChunk.range || "구간 미상"}) 요약을 정말 삭제하시겠습니까?\n(채팅 숨김 상태는 유지됩니다.)`);
+            if (!ok) return;
+        } else if (targetChunk.range) {
             unhideRangeAndDivider(gmData, targetChunk.range);
         }
 
-        gmData.macro_chunks.splice(idx, 1);
+        gmData.macro_tiers[tier].splice(idx, 1);
         await saveChatConditional();
 
-        const s = extension_settings[extensionName];
-        $("#gm-chunk-counter").text(`(조각: ${gmData.macro_chunks.length}/${s.consolidate_count})`);
-        renderMacroChunkSlots(gmData);
+        renderMacroTierSlots(gmData);
         renderAllDividers(gmData.dividers);
         await updatePromptInjection(gmData);
-        toastr.info(`#${idx + 1}번째 요약 조각을 비우고 해당 턴 숨김을 해제했습니다.`, "🗑️ 비우기 완료");
+        toastr.info(
+            tier === 1
+                ? `Tier 1 #${idx + 1} 조각을 비우고 해당 턴 숨김을 해제했습니다.`
+                : `Tier ${tier} #${idx + 1} 요약을 삭제했습니다.`,
+            "🗑️ 삭제 완료"
+        );
     });
 
-    // '<' (시작점) 버튼: 부모 .mes에서 실시간으로 턴 번호 조회
+    // 수동 승급 버튼: Tier 1 -> Tier 2
+    $(document).on("click", "#gm-merge-t1-btn", async function () {
+        await autoSaveIfDirty(false);
+        const gmData = getChatGMData();
+        if (!gmData || gmData.macro_tiers[1].length === 0) {
+            return toastr.warning("승급할 Tier 1 조각이 없습니다.", "Genius Memory");
+        }
+        try {
+            await consolidateTier(gmData, 1);
+            await checkAndCascadePromote(gmData);
+            await saveChatConditional();
+            await refreshUIAndPrompt();
+            toastr.success("Tier 1 조각들이 Tier 2 (챕터 요약)으로 승급되었습니다!", "🧠 Genius Memory");
+        } catch (err) {
+            toastr.error(err.message, "승급 오류");
+        }
+    });
+
+    // 수동 승급 버튼: Tier 2 -> Tier 3
+    $(document).on("click", "#gm-merge-t2-btn", async function () {
+        await autoSaveIfDirty(false);
+        const gmData = getChatGMData();
+        if (!gmData || gmData.macro_tiers[2].length === 0) {
+            return toastr.warning("승급할 Tier 2 챕터 요약이 없습니다.", "Genius Memory");
+        }
+        try {
+            await consolidateTier(gmData, 2);
+            await saveChatConditional();
+            await refreshUIAndPrompt();
+            toastr.success("Tier 2 챕터들이 Tier 3 (아크 연대기)로 승급되었습니다!", "🧠 Genius Memory");
+        } catch (err) {
+            toastr.error(err.message, "승급 오류");
+        }
+    });
+
+    // '<' (시작점) 버튼
     $(document).on("click", ".gm-set-start", function (e) {
         e.stopPropagation();
         const mesId = Number($(this).closest(".mes").attr("mesid"));
@@ -176,7 +221,7 @@ function setupListeners() {
         toastr.info(`요약 시작점: ${runtime.selectedStartIdx}턴 선택됨`, "Genius Memory", { timeOut: 1500 });
     });
 
-    // '>' (끝점) 버튼: 시작점이 비어 있으면 첫 미요약 턴(기본 0턴)을 자동 선택 (9~9턴 현상 방지)
+    // '>' (끝점) 버튼
     $(document).on("click", ".gm-set-end", function (e) {
         e.stopPropagation();
         const mesId = Number($(this).closest(".mes").attr("mesid"));
@@ -232,21 +277,6 @@ function setupListeners() {
         clearRangeSelection();
     });
 
-    $("#gm-manual-merge-btn").on("click", async function () {
-        const gmData = getChatGMData();
-        if (!gmData || gmData.macro_chunks.length === 0) {
-            return toastr.warning("합칠 요약 조각이 없습니다.", "Genius Memory");
-        }
-        try {
-            await consolidateChunksToMaster(gmData);
-            await saveChatConditional();
-            await refreshUIAndPrompt();
-            toastr.success("요약 조각들이 통합 전체 요약으로 합쳐졌습니다!", "🧠 Genius Memory");
-        } catch (err) {
-            toastr.error(err.message, "통합 오류");
-        }
-    });
-
     $(document).on("click", ".gm-summary-divider", async function () {
         const startIdx = Number($(this).attr("data-start"));
         const endIdx = Number($(this).attr("data-end"));
@@ -264,16 +294,18 @@ function setupListeners() {
         toastr.info(`${startIdx} ~ ${endIdx}턴 메시지의 숨김 처리가 해제되었습니다.`, "Genius Memory");
     });
 
-    $(document).on("input", "#gm-macro-summary, .gm-chunk-input, #gm-state-tracker, #gm-open-tracker, #gm-items-tracker", function () {
+    $(document).on("input", ".gm-tier-input, #gm-state-tracker, #gm-open-tracker, #gm-items-tracker", function () {
         runtime.isStateDirty = true;
         $("#gm-rollback-state-btn").addClass("gm-has-unsaved");
 
-        if ($(this).hasClass("gm-chunk-input") && $(this).val().trim() === "") {
+        if ($(this).hasClass("gm-tier-input") && $(this).val().trim() === "") {
+            const tier = Number($(this).attr("data-tier"));
             const idx = Number($(this).attr("data-idx"));
+            const prefix = tier === 3 ? `아크 #${idx + 1}` : (tier === 2 ? `챕터 #${idx + 1}` : `조각 #${idx + 1}`);
             $(this).attr("data-range", "");
             const slot = $(this).closest(".gm-chunk-slot");
-            slot.find(".gm-chunk-title-text").text(`#${idx + 1}번째 조각 (비어 있음)`).css("color", "#777");
-            slot.find(".gm-clear-chunk-btn").remove();
+            slot.find(".gm-chunk-title-text").text(`${prefix} (비어 있음)`).css("color", "#777");
+            slot.find(".gm-clear-tier-btn").remove();
         }
     });
 
@@ -348,22 +380,19 @@ function setupListeners() {
         renderLorebookList(gmData);
     });
 
-    // 로어북 순서 위로 이동 (▲)
     $(document).on("click", ".gm-lore-move-up", async function (e) {
         e.stopPropagation();
-        await autoSaveIfDirty(false); // 수정 중이던 텍스트가 날아가지 않게 먼저 저장!
+        await autoSaveIfDirty(false);
         const idx = Number($(this).attr("data-idx"));
         const gmData = getChatGMData();
         if (!gmData || idx <= 0 || idx >= gmData.micro_events.length) return;
 
-        // 위 항목과 자리 맞바꾸기
         [gmData.micro_events[idx - 1], gmData.micro_events[idx]] = [gmData.micro_events[idx], gmData.micro_events[idx - 1]];
         await saveChatConditional();
         renderLorebookList(gmData);
         await updatePromptInjection(gmData);
     });
 
-    // 로어북 순서 아래로 이동 (▼)
     $(document).on("click", ".gm-lore-move-down", async function (e) {
         e.stopPropagation();
         await autoSaveIfDirty(false);
@@ -371,7 +400,6 @@ function setupListeners() {
         const gmData = getChatGMData();
         if (!gmData || idx < 0 || idx >= gmData.micro_events.length - 1) return;
 
-        // 아래 항목과 자리 맞바꾸기
         [gmData.micro_events[idx], gmData.micro_events[idx + 1]] = [gmData.micro_events[idx + 1], gmData.micro_events[idx]];
         await saveChatConditional();
         renderLorebookList(gmData);
@@ -431,6 +459,8 @@ function setupListeners() {
                 context.chatMetadata.genius_memory = imported;
                 runtime.isStateDirty = false;
                 runtime.isLoreDirty = false;
+                // getChatGMData()가 구버전 백업도 3-Tier로 자동 마이그레이션함
+                getChatGMData();
                 await saveChatConditional();
                 await refreshUIAndPrompt();
                 toastr.success("백업 데이터를 성공적으로 복원했습니다!", "🧠 Genius Memory");
@@ -489,7 +519,6 @@ jQuery(async () => {
             setTimeout(refreshUIAndPrompt, 200);
         });
 
-        // index.js 하단 USER_MESSAGE_RENDERED 부분 추천 수정
         eventSource.on(event_types.USER_MESSAGE_RENDERED, async () => {
             injectSceneButtons();
             await autoSaveIfDirty(false);
@@ -497,7 +526,6 @@ jQuery(async () => {
             if (gmData) await updatePromptInjection(gmData);
         });
 
-        // 기존 CHARACTER_MESSAGE_RENDERED 부분을 아래 코드로 교체
         const handleAfterCharacterTurn = () => {
             setTimeout(async () => {
                 injectSceneButtons();
@@ -513,7 +541,7 @@ jQuery(async () => {
             });
         }
 
-        console.log("[Genius Memory] 모듈 분리 버전(v0.2.0) 초기화 완료!");
+        console.log("[Genius Memory] 3-Tier 계층 요약 버전(v0.3.0) 초기화 완료!");
     } catch (error) {
         console.error("[Genius Memory] 초기화 실패:", error);
     }

@@ -1,9 +1,10 @@
-// state.js - 확장 설정, 채팅방 기억 데이터, 공유 상태 및 메시지 숨김 관리
+// state.js - 확장 설정, 채팅방 기억 데이터(3-Tier), 공유 상태 및 메시지 숨김 관리
 import { extension_settings, getContext } from "../../../extensions.js";
 
 export const extensionName = "genius-memory";
 export const extensionFolderPath = `scripts/extensions/third-party/${extensionName}`;
 export const PROMPT_KEY = "genius_memory_context";
+export const MAX_TIER = 3;
 
 export const defaultSettings = {
     enabled: true,
@@ -46,8 +47,7 @@ export function getChatGMData() {
     if (!context.chatMetadata.genius_memory) {
         context.chatMetadata.genius_memory = {
             room_enabled: extension_settings[extensionName]?.enabled ?? true,
-            macro_summary: "",
-            macro_chunks: [],
+            macro_tiers: { 1: [], 2: [], 3: [] },
             state: "",
             open: "",
             items: "",
@@ -56,12 +56,39 @@ export function getChatGMData() {
             micro_events: []
         };
     }
+
     const gm = context.chatMetadata.genius_memory;
     if (gm.room_enabled === undefined) {
         gm.room_enabled = extension_settings[extensionName]?.enabled ?? true;
     }
-    gm.macro_summary = gm.macro_summary || "";
-    gm.macro_chunks = gm.macro_chunks || [];
+
+    // 🔄 기존 버전(macro_summary / macro_chunks) -> 3-Tier 자동 마이그레이션
+    if (!gm.macro_tiers || typeof gm.macro_tiers !== "object") {
+        gm.macro_tiers = { 1: [], 2: [], 3: [] };
+        if (typeof gm.macro_summary === "string" && gm.macro_summary.trim()) {
+            gm.macro_tiers[2].push({
+                range: "기존 통합 요약",
+                content: gm.macro_summary.trim()
+            });
+        }
+        if (Array.isArray(gm.macro_chunks) && gm.macro_chunks.length > 0) {
+            for (const c of gm.macro_chunks) {
+                if (c && c.content && c.content.trim()) {
+                    gm.macro_tiers[1].push({
+                        range: c.range || "이전 조각",
+                        content: c.content.trim()
+                    });
+                }
+            }
+        }
+        gm.macro_summary = "";
+        gm.macro_chunks = [];
+    }
+
+    gm.macro_tiers[1] = Array.isArray(gm.macro_tiers[1]) ? gm.macro_tiers[1] : [];
+    gm.macro_tiers[2] = Array.isArray(gm.macro_tiers[2]) ? gm.macro_tiers[2] : [];
+    gm.macro_tiers[3] = Array.isArray(gm.macro_tiers[3]) ? gm.macro_tiers[3] : [];
+
     gm.state = gm.state || "";
     gm.open = gm.open || "";
     gm.items = gm.items || "";
@@ -104,11 +131,12 @@ export function unhideRangeAndDivider(gmData, rangeStr) {
         const indices = [];
         for (let i = sIdx; i <= eIdx; i++) indices.push(i);
         setMessagesHidden(context.chat, indices, false);
-        gmData.dividers = (gmData.dividers || []).filter(d => d.mesId !== eIdx);
+        gmData.dividers = (gmData.dividers || []).filter(
+            d => d.endTurn < sIdx || d.startTurn > eIdx
+        );
     }
 }
 
-// state.js 맨 아래에 추가
 export function sortMicroEvents(gmData) {
     if (!gmData || !Array.isArray(gmData.micro_events)) return;
     gmData.micro_events.sort((a, b) => {
@@ -123,7 +151,6 @@ export function sortMicroEvents(gmData) {
             const bEnd = Number(b.endTurn) || bStart;
             return aEnd - bEnd;
         }
-        // 숫자가 있는 사건을 앞쪽에, "수동" 기록 사건은 뒤쪽에 배치
         if (aValid && !bValid) return -1;
         if (!aValid && bValid) return 1;
         return 0;

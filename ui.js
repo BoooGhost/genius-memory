@@ -1,4 +1,4 @@
-// ui.js - 사이드바 화면 렌더링, 하이라이트, 점선 표시 및 수정사항 자동 저장
+// ui.js - 사이드바 화면 렌더링(3-Tier), 하이라이트, 점선 표시 및 수정사항 자동 저장
 import { extension_settings } from "../../../extensions.js";
 import { saveChatConditional, setExtensionPrompt, extension_prompt_types } from "../../../../script.js";
 import {
@@ -11,6 +11,14 @@ import {
     unhideRangeAndDivider
 } from "./state.js";
 import { computeVector, injectMemoryPrompt } from "./api.js";
+
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
 
 export function syncSidebarToViewport() {
     const sidebar = document.getElementById("gm-sidebar");
@@ -39,7 +47,6 @@ export function loadSettingsUI() {
     $("#gm_auto_detect_events").prop("checked", s.auto_detect_events);
 }
 
-// 점 3개(...) 메뉴에 '<', '>' 버튼 주입 (클릭 시 실시간으로 부모 .mes의 mesid를 읽음)
 export function injectSceneButtons() {
     $("#chat .mes").each(function () {
         if ($(this).find(".gm-scene-btn").length > 0) return;
@@ -94,39 +101,79 @@ export function clearRangeSelection() {
     updateRangeHighlight();
 }
 
-export function renderMacroChunkSlots(gmData) {
-    const container = $("#gm-chunk-slots-container");
-    if (container.length === 0) return;
-    container.empty();
+function buildTierSlotHtml(tier, idx, chunk, accentColor) {
+    const hasContent = chunk && chunk.content && chunk.content.trim().length > 0;
+    const rangeLabel = hasContent && chunk.range ? `(${escapeHtml(chunk.range)})` : "(비어 있음)";
+    const contentVal = hasContent ? escapeHtml(chunk.content) : "";
+    const clearTitle = tier === 1
+        ? "이 조각을 비우고 해당 턴의 숨김을 해제합니다."
+        : `이 Tier ${tier} 요약을 삭제합니다.`;
+    const clearBtnHtml = hasContent
+        ? `<span class="gm-clear-tier-btn" data-tier="${tier}" data-idx="${idx}" title="${clearTitle}">🗑️ 비우기</span>`
+        : "";
+    const titlePrefix = tier === 3 ? `아크 #${idx + 1}` : (tier === 2 ? `챕터 #${idx + 1}` : `조각 #${idx + 1}`);
 
-    const limit = Number(extension_settings[extensionName].consolidate_count) || 5;
-    const chunks = gmData?.macro_chunks || [];
-
-    for (let i = 0; i < limit; i++) {
-        const chunk = chunks[i];
-        const hasContent = chunk && chunk.content && chunk.content.trim().length > 0;
-        const rangeLabel = hasContent && chunk.range ? `(${chunk.range})` : "(비어 있음)";
-        const contentVal = hasContent ? chunk.content : "";
-        const clearBtnHtml = hasContent
-            ? `<span class="gm-clear-chunk-btn" data-idx="${i}" title="이 조각을 즉시 비우고 해당 턴의 숨김을 해제합니다.">🗑️ 비우기</span>`
-            : "";
-
-        container.append(`
-            <div class="gm-fold-box gm-chunk-slot gm-collapsed" data-idx="${i}">
-                <div class="gm-fold-header">
-                    <span class="gm-chunk-title-text" style="color:${hasContent ? '#93c5fd' : '#777'};">
-                        #${i + 1}번째 조각 ${rangeLabel}
-                    </span>
-                    <div style="display:flex; align-items:center; gap:6px;">
-                        ${clearBtnHtml}
-                        <i class="fa-solid fa-chevron-down gm-fold-icon"></i>
-                    </div>
-                </div>
-                <div class="gm-fold-body">
-                    <textarea class="gm-textarea gm-chunk-input" data-idx="${i}" data-range="${hasContent ? (chunk.range || "") : ""}" placeholder="${i + 1}번째 요약이 이곳에 기록됩니다.">${contentVal}</textarea>
+    return `
+        <div class="gm-fold-box gm-chunk-slot gm-tier-slot tier-${tier} gm-collapsed" data-tier="${tier}" data-idx="${idx}">
+            <div class="gm-fold-header">
+                <span class="gm-chunk-title-text" style="color:${hasContent ? accentColor : '#777'};">
+                    ${titlePrefix} ${rangeLabel}
+                </span>
+                <div style="display:flex; align-items:center; gap:6px;">
+                    ${clearBtnHtml}
+                    <i class="fa-solid fa-chevron-down gm-fold-icon"></i>
                 </div>
             </div>
-        `);
+            <div class="gm-fold-body">
+                <textarea class="gm-textarea gm-tier-input" data-tier="${tier}" data-idx="${idx}" data-range="${hasContent ? escapeHtml(chunk.range || "") : ""}" placeholder="Tier ${tier} #${idx + 1} 요약 내용...">${contentVal}</textarea>
+            </div>
+        </div>
+    `;
+}
+
+export function renderMacroTierSlots(gmData) {
+    const limit = Math.max(2, Number(extension_settings[extensionName].consolidate_count) || 5);
+    const tiers = gmData?.macro_tiers || { 1: [], 2: [], 3: [] };
+    const t3 = tiers[3] || [];
+    const t2 = tiers[2] || [];
+    const t1 = tiers[1] || [];
+
+    // 상단 및 각 티어별 카운터 갱신
+    $("#gm-chunk-counter").text(`(T3:${t3.length} · T2:${t2.length}/${limit} · T1:${t1.length}/${limit})`);
+    $("#gm-t3-count").text(`(${t3.length}개 누적)`);
+    $("#gm-t2-count").text(`(${t2.length}/${limit})`);
+    $("#gm-t1-count").text(`(${t1.length}/${limit})`);
+
+    // Tier 3 (아크 연대기 - 누적)
+    const c3 = $("#gm-tier3-container");
+    if (c3.length > 0) {
+        c3.empty();
+        if (t3.length === 0) {
+            c3.html(`<div class="gm-tier-empty">Tier 2가 ${limit}개 모이면 이곳에 최종 연대기로 누적됩니다.</div>`);
+        } else {
+            t3.forEach((chunk, i) => c3.append(buildTierSlotHtml(3, i, chunk, "#fcd34d")));
+        }
+    }
+
+    // Tier 2 (챕터 요약 - 0~limit)
+    const c2 = $("#gm-tier2-container");
+    if (c2.length > 0) {
+        c2.empty();
+        if (t2.length === 0) {
+            c2.html(`<div class="gm-tier-empty">Tier 1이 ${limit}개 모이면 이곳에 챕터 요약으로 승급됩니다.</div>`);
+        } else {
+            t2.forEach((chunk, i) => c2.append(buildTierSlotHtml(2, i, chunk, "#c4b5fd")));
+        }
+    }
+
+    // Tier 1 (최근 조각 - 1~limit 고정 슬롯)
+    const c1 = $("#gm-tier1-container");
+    if (c1.length > 0) {
+        c1.empty();
+        const slotCount = Math.max(limit, t1.length);
+        for (let i = 0; i < slotCount; i++) {
+            c1.append(buildTierSlotHtml(1, i, t1[i], "#93c5fd"));
+        }
     }
 }
 
@@ -157,7 +204,7 @@ export function renderLorebookList(gmData) {
                     <div class="gm-ongoing-card" data-idx="${idx}">
                         <div class="gm-ongoing-info">
                             <span class="gm-pulse-dot"></span>
-                            <span>[${ev.title}] (${ev.startTurn}턴~ 진행 중)</span>
+                            <span>[${escapeHtml(ev.title)}] (${ev.startTurn}턴~ 진행 중)</span>
                         </div>
                         <div class="gm-ongoing-actions">
                             <span class="gm-finish-event-btn" data-idx="${idx}" title="지금 턴을 끝으로 이 사건을 요약하여 완료 로어북으로 넘깁니다.">✅ 지금 완료</span>
@@ -182,7 +229,7 @@ export function renderLorebookList(gmData) {
     }
 
     events.forEach((ev, idx) => {
-        const titleStr = ev.title ? `[${ev.title}]` : (ev.keys?.[0] ? `[${ev.keys[0]}]` : "[사건 기록]");
+        const titleStr = ev.title ? `[${escapeHtml(ev.title)}]` : (ev.keys?.[0] ? `[${escapeHtml(ev.keys[0])}]` : "[사건 기록]");
         const keysStr = (ev.keys || []).join(", ");
         const isRecalled = ev._recalled ? "gm-recalled" : "";
         const scoreText = ev._lastScore !== undefined ? `${ev._lastScore}` : "완료";
@@ -191,7 +238,6 @@ export function renderLorebookList(gmData) {
         const startDisp = ev.startTurn !== undefined ? ev.startTurn : "?";
         const endDisp = ev.endTurn !== undefined ? ev.endTurn : "?";
 
-        // ui.js 의 renderLorebookList 내부 cardHtml 부분 교체
         const isFirst = idx === 0;
         const isLast = idx === events.length - 1;
 
@@ -210,9 +256,9 @@ export function renderLorebookList(gmData) {
                     </div>
                 </div>
                 <div class="gm-fold-body">
-                    <input type="text" class="gm-lore-title gm-lore-keys" style="color:#93c5fd !important; margin-bottom:2px;" value="${(ev.title || "").replace(/"/g, '&quot;')}" placeholder="사건 제목 (예: 점심 식사)" />
-                    <input type="text" class="gm-lore-keys gm-lore-keys-only" value="${keysStr.replace(/"/g, '&quot;')}" placeholder="로어북 호출 키워드 (쉼표로 구분)" />
-                    <textarea class="gm-lore-content gm-textarea" placeholder="상세 사건 기록...">${ev.content || ""}</textarea>
+                    <input type="text" class="gm-lore-title gm-lore-keys" style="color:#93c5fd !important; margin-bottom:2px;" value="${escapeHtml(ev.title || "")}" placeholder="사건 제목 (예: 점심 식사)" />
+                    <input type="text" class="gm-lore-keys gm-lore-keys-only" value="${escapeHtml(keysStr)}" placeholder="로어북 호출 키워드 (쉼표로 구분)" />
+                    <textarea class="gm-lore-content gm-textarea" placeholder="상세 사건 기록...">${escapeHtml(ev.content || "")}</textarea>
                 </div>
             </div>
         `;
@@ -232,9 +278,9 @@ export async function refreshUIAndPrompt() {
     injectSceneButtons();
 
     if (!gmData) {
-        $("#gm-macro-summary, #gm-state-tracker, #gm-open-tracker, #gm-items-tracker").val("");
-        $("#gm-chunk-counter").text(`(조각: 0/${s.consolidate_count})`);
-        $("#gm-chunk-slots-container, #gm-ongoing-list, #gm-lore-list").empty();
+        $("#gm-state-tracker, #gm-open-tracker, #gm-items-tracker").val("");
+        $("#gm-chunk-counter").text(`(T3:0 · T2:0/${s.consolidate_count} · T1:0/${s.consolidate_count})`);
+        $("#gm-tier3-container, #gm-tier2-container, #gm-tier1-container, #gm-ongoing-list, #gm-lore-list").empty();
         $("#gm-lore-count").text("(0)");
         setExtensionPrompt(PROMPT_KEY, "", extension_prompt_types.BEFORE_PROMPT, 0);
         return;
@@ -247,13 +293,11 @@ export async function refreshUIAndPrompt() {
         .addClass(roomOn ? "gm-room-on" : "gm-room-off")
         .html(roomOn ? "<span>🟢 ON</span>" : "<span>⚪ OFF</span>");
 
-    $("#gm-macro-summary").val(gmData.macro_summary);
     $("#gm-state-tracker").val(gmData.state);
     $("#gm-open-tracker").val(gmData.open);
     $("#gm-items-tracker").val(gmData.items);
-    $("#gm-chunk-counter").text(`(조각: ${gmData.macro_chunks.length}/${s.consolidate_count})`);
 
-    renderMacroChunkSlots(gmData);
+    renderMacroTierSlots(gmData);
     renderAllDividers(gmData.dividers);
     await updatePromptInjection(gmData);
 }
@@ -264,35 +308,34 @@ export async function autoSaveIfDirty(showToast = true) {
     if (!gmData) return;
 
     if (runtime.isStateDirty) {
-        gmData.macro_summary = $("#gm-macro-summary").val();
-        const oldRanges = (gmData.macro_chunks || []).map(c => c.range).filter(Boolean);
-        const newChunks = [];
+        const oldT1Ranges = (gmData.macro_tiers[1] || []).map(c => c.range).filter(Boolean);
+        const newTiers = { 1: [], 2: [], 3: [] };
 
-        $(".gm-chunk-input").each(function () {
+        $(".gm-tier-input").each(function () {
+            const tier = Number($(this).attr("data-tier"));
             const val = $(this).val().trim();
             const range = $(this).attr("data-range") || "수동 입력";
-            if (val.length > 0) {
-                newChunks.push({ range, content: val });
+            if (val.length > 0 && newTiers[tier]) {
+                newTiers[tier].push({ range, content: val });
             }
         });
 
-        const remainingRanges = new Set(newChunks.map(c => c.range));
-        for (const oldR of oldRanges) {
-            if (!remainingRanges.has(oldR)) {
+        // Tier 1 조각을 직접 지웠을 경우 해당 턴의 숨김 해제
+        const remainingT1Ranges = new Set(newTiers[1].map(c => c.range));
+        for (const oldR of oldT1Ranges) {
+            if (!remainingT1Ranges.has(oldR)) {
                 unhideRangeAndDivider(gmData, oldR);
             }
         }
 
-        gmData.macro_chunks = newChunks;
+        gmData.macro_tiers = newTiers;
         gmData.state = $("#gm-state-tracker").val();
         gmData.open = $("#gm-open-tracker").val();
         gmData.items = $("#gm-items-tracker").val();
         runtime.isStateDirty = false;
         $("#gm-rollback-state-btn").removeClass("gm-has-unsaved");
 
-        const s = extension_settings[extensionName];
-        $("#gm-chunk-counter").text(`(조각: ${gmData.macro_chunks.length}/${s.consolidate_count})`);
-        renderMacroChunkSlots(gmData);
+        renderMacroTierSlots(gmData);
         renderAllDividers(gmData.dividers);
     }
 

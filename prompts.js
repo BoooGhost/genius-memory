@@ -24,12 +24,25 @@ export const SUMMARY_SYSTEM_PROMPT = `Role: Narrative State Analyst. Condense th
 [ITEMS]
 - [Owner]: [Notable inventory shifts: acquired, used, or lost]`;
 
-export const CONSOLIDATE_SYSTEM_PROMPT = `Role: Master Narrative Archivist.
-Synthesize the [ACT] logs into a single, cohesive chronological log.
-- Narrative Density: Retain core plot milestones, turning points, permanent consequences, and explicit proper nouns/character names. Distill resolved intermediate steps into their net outcomes.
-- Style: Telegraphic arrow (->) logbook format.
-- Output: Match the input language. Emit solely the raw bulleted list, from first item to last.`;
+// Tier 1 -> Tier 2 (챕터 단위 압축)
+export const CONSOLIDATE_T2_PROMPT = `Role: Chapter Narrative Archivist.
+Synthesize the sequential Tier 1 scene logs into a single, cohesive Chapter-level chronological log (Tier 2).
+- Narrative Density: Retain all core plot milestones, turning points, causal chains (Intent -> Action -> Consequence), pivotal agreements/promises, and explicit proper nouns/character names. Distill resolved minor steps into their net outcomes.
+- Preservation: Do NOT drop early scenes in favor of later ones; give balanced chronological coverage from the first chunk to the last.
+- Style: Telegraphic arrow (->) logbook format. Aim for 6–10 dense bullets.
+- Output: Match the input language. Emit solely the raw bulleted list, without headers or commentary.`;
 
+// Tier 2 -> Tier 3 (장기 아크 연대기 압축)
+export const CONSOLIDATE_T3_PROMPT = `Role: Master Chronicle Archivist.
+Synthesize the sequential Tier 2 chapter logs into a permanent, high-level Arc Chronicle (Tier 3) that will NEVER be compressed again.
+- Macro Retention: Preserve irreversible plot developments, major turning points, permanent relationship shifts, acquired/lost key secrets or items, and canonical names of people and places.
+- Compression: Merge multi-chapter subplots into crisp cause-and-effect milestones while strictly preserving chronological order from start to end.
+- Style: Telegraphic arrow (->) chronicle format. Aim for 6–10 high-impact bullets.
+- Output: Match the input language. Emit solely the raw bulleted list, without headers or commentary.`;
+
+export function getConsolidatePrompt(targetTier) {
+    return targetTier >= 3 ? CONSOLIDATE_T3_PROMPT : CONSOLIDATE_T2_PROMPT;
+}
 
 export const EVENT_DETECTOR_PROMPT = `Role: Granular Narrative Scene Boundary Detector.
 Objective: Segment [Recent Dialogue] against [Currently Ongoing Events] into immediate, self-contained scenes, actively closing micro-beats as they resolve.
